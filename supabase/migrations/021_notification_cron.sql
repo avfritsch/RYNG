@@ -12,6 +12,11 @@
 --   ALTER DATABASE postgres SET app.settings.service_role_key = '<service-role-key>';
 --
 
+-- Idempotent: production enabled these in the dashboard; local and CI
+-- stacks (supabase db start) need them created here.
+CREATE EXTENSION IF NOT EXISTS pg_cron;
+CREATE EXTENSION IF NOT EXISTS pg_net WITH SCHEMA extensions;
+
 -- 1. Training reminders — every 30 minutes
 --    The Edge Function checks each user's reminder_time against the current
 --    30-minute window and skips users who already trained today.

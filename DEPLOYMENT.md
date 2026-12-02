@@ -24,15 +24,24 @@ RYNG is deployed on Vercel with Supabase as backend.
 
 ## Supabase
 
-### Migrations
-```bash
-npx supabase db push
-```
+### Migrations and edge functions
 
-### Edge Functions
+Deployed by GitHub Actions (`.github/workflows/supabase.yml`) on every push to
+`main` that touches `supabase/`: pgTAP tests first, then `db push` and the
+function deploys. Needs 2 repository secrets (Settings → Secrets and variables
+→ Actions):
+
+- `SUPABASE_ACCESS_TOKEN`: personal access token from supabase.com/dashboard/account/tokens
+- `SUPABASE_DB_PASSWORD`: database password (Project Settings → Database)
+
+Without them the deploy job is skipped with a notice. To redeploy without a
+code change: Actions → Supabase → Run workflow.
+
+Manual fallback (CLI 2.x; 3.x rejects `[inbucket]` in config.toml):
 ```bash
-npx supabase functions deploy send-notification
-npx supabase functions deploy delete-account
+npx supabase@2 db push --linked
+npx supabase@2 functions deploy send-notification
+npx supabase@2 functions deploy delete-account
 ```
 
 All functions authorize the caller themselves:
@@ -90,7 +99,7 @@ npx supabase test db    # runs supabase/tests/database/*.test.sql (pgTAP)
 
 ## CI/CD Pipeline
 
-GitHub Actions (`.github/workflows/ci.yml`) runs on every push:
+GitHub Actions (`.github/workflows/ci.yml`) runs on pull requests and pushes to `main`:
 1. Security audit of production dependencies (`npm audit --omit=dev --audit-level=high`)
 2. Type check (`tsc -b` — follows project references)
 3. Lint (`npm run lint`)
@@ -98,6 +107,9 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push:
 5. Unit tests (Vitest)
 6. Build (Vite)
 7. E2E tests (Playwright, Supabase fully mocked)
+
+`.github/workflows/supabase.yml` runs the pgTAP database tests when
+`supabase/` changes, and deploys to Supabase from `main` (see above).
 
 ## Release Process
 
