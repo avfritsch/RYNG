@@ -36,7 +36,8 @@ npm run dev
 | `src/hooks/` | Datenzugriff über TanStack Query |
 | `src/sw.ts` | Service Worker (App-Shell, Precache, Push) |
 | `supabase/migrations/` | Datenbankschema und RLS-Policies |
-| `supabase/functions/` | Edge Functions: KI-Planer, Push-Versand, Kontolöschung |
+| `supabase/functions/` | Edge Functions: Push-Versand, Kontolöschung |
+| `supabase/tests/` | pgTAP-Tests für RLS, RPCs und Push-Zeitpunkte (`npx supabase test db`) |
 | `e2e/` | Playwright-Specs, Mocks, Referenz-Screenshots |
 
 Deployment, Secrets und Cron-Jobs: siehe [DEPLOYMENT.md](DEPLOYMENT.md).

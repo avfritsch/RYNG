@@ -84,35 +84,51 @@ CREATE INDEX IF NOT EXISTS idx_session_entries_library_exercise
   ON session_entries(library_exercise_id) WHERE library_exercise_id IS NOT NULL;
 
 -- Backfill: the session owner's own exercise wins, otherwise the system one.
+-- (A LATERAL subquery in UPDATE ... FROM can't reference the target table,
+-- so the matches are computed in a CTE first.)
+WITH match AS (
+  SELECT
+    se2.id AS entry_id,
+    (
+      SELECT e.id
+      FROM exercise_library e
+      WHERE normalize_exercise_name(e.name) = normalize_exercise_name(se2.station_name)
+        AND (e.created_by = s.user_id OR e.created_by IS NULL)
+      ORDER BY (e.created_by = s.user_id) DESC NULLS LAST
+      LIMIT 1
+    ) AS library_id
+  FROM session_entries se2
+  JOIN sessions s ON s.id = se2.session_id
+  WHERE se2.library_exercise_id IS NULL
+)
 UPDATE session_entries se
-SET library_exercise_id = match.id
-FROM sessions s,
-LATERAL (
-  SELECT e.id
-  FROM exercise_library e
-  WHERE normalize_exercise_name(e.name) = normalize_exercise_name(se.station_name)
-    AND (e.created_by = s.user_id OR e.created_by IS NULL)
-  ORDER BY (e.created_by = s.user_id) DESC NULLS LAST
-  LIMIT 1
-) match
-WHERE se.session_id = s.id
-  AND se.library_exercise_id IS NULL;
+SET library_exercise_id = match.library_id
+FROM match
+WHERE se.id = match.entry_id
+  AND match.library_id IS NOT NULL;
 
 -- Plan exercises copied from the library without a link get one too.
+WITH match AS (
+  SELECT
+    pe2.id AS exercise_id,
+    (
+      SELECT e.id
+      FROM exercise_library e
+      WHERE normalize_exercise_name(e.name) = normalize_exercise_name(pe2.name)
+        AND (e.created_by = p.user_id OR e.created_by IS NULL OR e.is_public)
+      ORDER BY (e.created_by = p.user_id) DESC NULLS LAST, (e.created_by IS NULL) DESC
+      LIMIT 1
+    ) AS library_id
+  FROM plan_exercises pe2
+  JOIN plan_days d ON d.id = pe2.day_id
+  JOIN plans p ON p.id = d.plan_id
+  WHERE pe2.library_exercise_id IS NULL
+)
 UPDATE plan_exercises pe
-SET library_exercise_id = match.id
-FROM plan_days d
-JOIN plans p ON p.id = d.plan_id,
-LATERAL (
-  SELECT e.id
-  FROM exercise_library e
-  WHERE normalize_exercise_name(e.name) = normalize_exercise_name(pe.name)
-    AND (e.created_by = p.user_id OR e.created_by IS NULL OR e.is_public)
-  ORDER BY (e.created_by = p.user_id) DESC NULLS LAST, (e.created_by IS NULL) DESC
-  LIMIT 1
-) match
-WHERE pe.day_id = d.id
-  AND pe.library_exercise_id IS NULL;
+SET library_exercise_id = match.library_id
+FROM match
+WHERE pe.id = match.exercise_id
+  AND match.library_id IS NOT NULL;
 
 -- ── 4. Last weights by id, falling back to normalized name ─────
 
