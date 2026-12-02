@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef } from 'react';
 import { signOut, deleteAccount } from '../../lib/auth.ts';
 import { exportBackup, downloadBackup, importBackup } from '../../lib/backup.ts';
 import { isSpeechAvailable, isSpeechEnabled, setSpeechEnabled } from '../../lib/speech.ts';
@@ -22,7 +22,7 @@ import { ConfirmModal } from '../ui/ConfirmModal.tsx';
 import { useBadges } from '../../hooks/useBadges.ts';
 import { FeatureHint } from '../ui/FeatureHint.tsx';
 import { useNotificationPrefs, useUpdateNotificationPrefs } from '../../hooks/useNotificationPrefs.ts';
-import { subscribeToPush, isPushSubscribed } from '../../lib/push.ts';
+import { subscribeToPush, pushFailureMessage } from '../../lib/push.ts';
 import '../../styles/profile-screen.css';
 import '../../styles/weekly-goal.css';
 
@@ -45,11 +45,13 @@ export function ProfileScreen() {
   const fileRef = useRef<HTMLInputElement>(null);
   const notifPrefs = useNotificationPrefs();
   const updateNotifPrefs = useUpdateNotificationPrefs();
-  const [pushSubscribed, setPushSubscribed] = useState(false);
-
-  useEffect(() => {
-    isPushSubscribed().then(setPushSubscribed);
-  }, []);
+  // Always (re)subscribe when a notification is switched on: the browser may
+  // still hold a subscription the server never stored. The upsert is idempotent.
+  async function ensurePush(): Promise<boolean> {
+    const result = await subscribeToPush();
+    if (!result.ok) toast.error(pushFailureMessage(result.reason));
+    return result.ok;
+  }
 
   async function handleExport() {
     setExporting(true);
@@ -147,14 +149,7 @@ export function ProfileScreen() {
             checked={notifPrefs.data?.reminder_enabled ?? false}
             onChange={async (e) => {
               const enabled = e.target.checked;
-              if (enabled && !pushSubscribed) {
-                const ok = await subscribeToPush();
-                if (!ok) {
-                  toast.error('Push-Benachrichtigungen konnten nicht aktiviert werden');
-                  return;
-                }
-                setPushSubscribed(true);
-              }
+              if (enabled && !(await ensurePush())) return;
               updateNotifPrefs.mutate({ reminder_enabled: enabled });
             }}
           />
@@ -188,14 +183,7 @@ export function ProfileScreen() {
             checked={notifPrefs.data?.recap_enabled ?? true}
             onChange={async (e) => {
               const enabled = e.target.checked;
-              if (enabled && !pushSubscribed) {
-                const ok = await subscribeToPush();
-                if (!ok) {
-                  toast.error('Push-Benachrichtigungen konnten nicht aktiviert werden');
-                  return;
-                }
-                setPushSubscribed(true);
-              }
+              if (enabled && !(await ensurePush())) return;
               updateNotifPrefs.mutate({ recap_enabled: enabled });
             }}
           />
@@ -207,14 +195,7 @@ export function ProfileScreen() {
             checked={notifPrefs.data?.comeback_enabled ?? true}
             onChange={async (e) => {
               const enabled = e.target.checked;
-              if (enabled && !pushSubscribed) {
-                const ok = await subscribeToPush();
-                if (!ok) {
-                  toast.error('Push-Benachrichtigungen konnten nicht aktiviert werden');
-                  return;
-                }
-                setPushSubscribed(true);
-              }
+              if (enabled && !(await ensurePush())) return;
               updateNotifPrefs.mutate({ comeback_enabled: enabled });
             }}
           />
