@@ -1,24 +1,17 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
-import { queryKeys } from '../../lib/query-keys.ts';
 import { usePlans, useDeletePlan } from '../../hooks/usePlans.ts';
 import { useNavigationStore } from '../../stores/navigation-store.ts';
 import { Icon } from '../ui/Icon.tsx';
 import { SkeletonCard } from '../ui/SkeletonCard.tsx';
 import { ImportModal } from '../ui/ShareModal.tsx';
 import { ConfirmModal } from '../ui/ConfirmModal.tsx';
-import { AiPlannerModal } from '../config/AiPlannerModal.tsx';
-import { saveGeneratedPlan } from '../../lib/ai-planner.ts';
-import { toast } from '../../stores/toast-store.ts';
 import type { TimerConfig } from '../../types/timer.ts';
 import '../../styles/plan-list.css';
 
 export function PlanListScreen() {
-  const qc = useQueryClient();
   const { data: plans, isLoading, error } = usePlans();
   const [showImport, setShowImport] = useState(false);
-  const [showAiPlanner, setShowAiPlanner] = useState(false);
   const [planToDelete, setPlanToDelete] = useState<string | null>(null);
   const deletePlan = useDeletePlan();
   const navigate = useNavigate();
@@ -85,9 +78,6 @@ export function PlanListScreen() {
             <Icon name="download" size={14} /> Import
           </button>
         </div>
-        <button className="plan-ai-btn" onClick={() => setShowAiPlanner(true)}>
-          Plan mit KI erstellen
-        </button>
       </section>
 
       {planToDelete && (
@@ -111,25 +101,6 @@ export function PlanListScreen() {
             navigate('/');
           }}
           onClose={() => setShowImport(false)}
-        />
-      )}
-
-      {showAiPlanner && (
-        <AiPlannerModal
-          onApply={async (plan) => {
-            try {
-              const planId = await saveGeneratedPlan(plan);
-              setShowAiPlanner(false);
-              toast.success('Plan gespeichert');
-              // Invalidate caches so the new plan is immediately available
-              await qc.invalidateQueries({ queryKey: queryKeys.plans() });
-              await qc.invalidateQueries({ queryKey: queryKeys.plan(planId) });
-              navigate(`/plans/${planId}`);
-            } catch (err) {
-              toast.error(err instanceof Error ? err.message : 'Fehler beim Speichern');
-            }
-          }}
-          onClose={() => setShowAiPlanner(false)}
         />
       )}
     </div>

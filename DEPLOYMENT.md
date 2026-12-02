@@ -31,20 +31,17 @@ npx supabase db push
 
 ### Edge Functions
 ```bash
-npx supabase functions deploy generate-plan
 npx supabase functions deploy send-notification
 npx supabase functions deploy delete-account
 ```
 
 All functions authorize the caller themselves:
-- `generate-plan`, `delete-account`: require a signed-in user's JWT. `generate-plan`
-  is limited to `AI_PLANS_PER_DAY` (default 10) calls per user per day.
+- `delete-account`: requires a signed-in user's JWT.
 - `send-notification`: only accepts the service-role key (sent by pg_cron).
 
 ### Secrets
 ```bash
 npx supabase secrets set \
-  ANTHROPIC_API_KEY=... \
   ALLOWED_ORIGIN=https://ryng.vercel.app \
   VAPID_PUBLIC_KEY=... \
   VAPID_PRIVATE_KEY=... \
@@ -60,10 +57,36 @@ npx web-push generate-vapid-keys
 
 ### Cron Jobs (pg_cron)
 Requires `pg_cron` and `pg_net` extensions enabled in Supabase dashboard.
-Migration `021_notification_cron.sql` sets up:
-- Training reminders (every 30 min)
-- Weekly recap (Sunday 20:00 UTC)
-- Comeback check (daily 10:00 UTC)
+
+The jobs read the project URL and service-role key from Supabase Vault. Create
+both secrets once (SQL editor) **before** running migration 024:
+
+```sql
+select vault.create_secret('https://<ref>.supabase.co', 'project_url');
+select vault.create_secret('<service-role-key>', 'service_role_key');
+```
+
+After 024 ran, remove the old database settings from migration 021 (any
+database session could read them):
+
+```sql
+ALTER DATABASE postgres RESET app.settings.supabase_url;
+ALTER DATABASE postgres RESET app.settings.service_role_key;
+```
+
+Schedules (migrations 021 + 024):
+- Training reminders: every 30 min
+- Weekly recap: hourly; goes out Sunday 20:00 in each user's timezone
+- Comeback check: hourly; goes out 10:00 in each user's timezone
+
+Who is due is decided by `notification_targets()` in SQL, using
+`notification_preferences.timezone` (set by the app from the device).
+
+### Database tests
+```bash
+npx supabase start      # local stack (Docker)
+npx supabase test db    # runs supabase/tests/database/*.test.sql (pgTAP)
+```
 
 ## CI/CD Pipeline
 

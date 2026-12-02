@@ -18,7 +18,7 @@ import { useSavePreset, presetToConfig } from '../../hooks/usePresets.ts';
 import { useMesocycle } from '../../hooks/useMesocycle.ts';
 import { applyProgression, getMesocycleSummary } from '../../lib/mesocycle.ts';
 import { analyzeTraining } from '../../lib/training-rules.ts';
-import { saveGeneratedPlan } from '../../lib/ai-planner.ts';
+import { savePlan } from '../../lib/save-plan.ts';
 import { toast } from '../../stores/toast-store.ts';
 import { Stepper } from '../ui/Stepper.tsx';
 import { StationRow } from './StationRow.tsx';
@@ -218,7 +218,7 @@ export function ConfigScreen() {
         .map((s) => s.name)
         .slice(0, 3)
         .join(', ') || 'Training';
-    saveGeneratedPlan({
+    savePlan({
       name,
       description: `${stations.length} Übungen · ${rounds} Runden`,
       stations,
@@ -235,7 +235,7 @@ export function ConfigScreen() {
         .map((s) => s.name)
         .slice(0, 3)
         .join(', ') || 'Training';
-    saveGeneratedPlan({
+    savePlan({
       name,
       description: `${stations.length} Übungen · ${rounds} Runden`,
       stations,

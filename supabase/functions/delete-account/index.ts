@@ -3,7 +3,7 @@
  *
  * Permanently deletes the calling user. Deleting the auth user cascades to
  * profiles → plans, sessions, exercises, votes, favorites, and directly to
- * push_subscriptions, notification_preferences and ai_usage.
+ * push_subscriptions, notification_preferences and plan_copies.
  */
 import { corsHeaders } from "../_shared/cors.ts";
 import { adminClient, getCaller } from "../_shared/auth.ts";

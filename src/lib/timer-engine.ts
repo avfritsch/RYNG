@@ -119,6 +119,49 @@ export function beepDone() {
   beep(1100, 300);
 }
 
+// --- Pre-scheduled tones ---
+//
+// Beeps fired from the JS tick arrive late when the browser throttles timers
+// (Low Power Mode, background tabs). Tones scheduled ahead on the audio clock
+// play on time regardless. If the audio clock itself was suspended (iOS with
+// the screen off), the engine notices the drift and falls back to live beeps.
+
+const COUNTDOWN = { freq: 660, ms: 100 };
+const PHASE_CHANGE = { freq: 880, ms: 200 };
+const DONE = { freq: 1100, ms: 300 };
+const AUDIO_DRIFT_TOLERANCE_MS = 250;
+
+/** The audio context if it's running; otherwise nudge it to resume and return null. */
+function runningAudioCtx(): AudioContext | null {
+  try {
+    const ctx = getAudioCtx();
+    if (ctx.state === 'running') return ctx;
+    Promise.resolve(ctx.resume()).catch(() => {});
+  } catch {
+    // Audio not available
+  }
+  return null;
+}
+
+/** Schedule one tone at wall-clock time `atMs`. Returns the node, or null if that failed. */
+function scheduleTone(ctx: AudioContext, atMs: number, freq: number, durationMs: number): OscillatorNode | null {
+  try {
+    const when = ctx.currentTime + Math.max(0, (atMs - Date.now()) / 1000);
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.3, when);
+    gain.gain.exponentialRampToValueAtTime(0.001, when + durationMs / 1000);
+    osc.start(when);
+    osc.stop(when + durationMs / 1000);
+    return osc;
+  } catch {
+    return null;
+  }
+}
+
 // --- Wake Lock ---
 
 let wakeLock: WakeLockSentinel | null = null;
@@ -221,6 +264,9 @@ export function createTimerEngine(config: TimerConfig, restore?: EngineSnapshot)
   let pausedMs = 0;
   let pausedAt: number | null = null;
   let intervalId: ReturnType<typeof setInterval> | null = null;
+  let tones: OscillatorNode[] = []; // pre-scheduled beeps for the current phase
+  let audioAnchor: { wall: number; audio: number } | null = null;
+  let liveBeepsOnly = false; // audio clock drifted during this phase
   let completionSummary: SessionSummary | null = null;
   const tickListeners: TimerCallback[] = [];
   const entryListeners: EntryCallback[] = [];
@@ -253,6 +299,67 @@ export function createTimerEngine(config: TimerConfig, restore?: EngineSnapshot)
   function startTimer() {
     clearTimer();
     intervalId = setInterval(sync, TICK_MS);
+  }
+
+  function cancelTones() {
+    for (const osc of tones) {
+      try {
+        osc.stop(0);
+        osc.disconnect();
+      } catch {
+        // Already stopped
+      }
+    }
+    tones = [];
+    audioAnchor = null;
+  }
+
+  /**
+   * Schedule the current phase's countdown beeps and the beep that marks its
+   * end on the audio clock. Leaves `tones` empty (live beeps) if audio isn't
+   * running or scheduling fails. Previous tones are forgotten, not stopped,
+   * so a phase-change tone that is still sounding plays out; callers that
+   * need silence call cancelTones() first.
+   */
+  function scheduleTones() {
+    tones = [];
+    audioAnchor = null;
+    if (liveBeepsOnly) return;
+    if (!state.isRunning || state.isPaused || phaseEndsAt === null) return;
+    const ctx = runningAudioCtx();
+    if (!ctx) return;
+
+    const now = Date.now();
+    const isLast = seqIndex + 1 >= sequence.length;
+    const plan: { at: number; tone: { freq: number; ms: number } }[] = [];
+    for (const sec of [3, 2, 1]) {
+      const at = phaseEndsAt - sec * 1000;
+      if (at > now) plan.push({ at, tone: COUNTDOWN });
+    }
+    plan.push({ at: phaseEndsAt, tone: isLast ? DONE : PHASE_CHANGE });
+
+    for (const { at, tone } of plan) {
+      const osc = scheduleTone(ctx, at, tone.freq, tone.ms);
+      if (!osc) {
+        cancelTones();
+        return;
+      }
+      tones.push(osc);
+    }
+    audioAnchor = { wall: now, audio: ctx.currentTime };
+  }
+
+  /** True if the scheduled tones are still lined up with the wall clock. */
+  function tonesOnTime(now: number): boolean {
+    if (tones.length === 0 || !audioAnchor) return false;
+    try {
+      const ctx = getAudioCtx();
+      if (ctx.state !== 'running') return false;
+      const audioElapsedMs = (ctx.currentTime - audioAnchor.audio) * 1000;
+      return Math.abs(audioElapsedMs - (now - audioAnchor.wall)) < AUDIO_DRIFT_TOLERANCE_MS;
+    } catch {
+      return false;
+    }
   }
 
   /** Remaining ms of the current phase at time `now`. */
@@ -299,15 +406,18 @@ export function createTimerEngine(config: TimerConfig, restore?: EngineSnapshot)
     };
   }
 
-  function finish(now: number) {
+  function finish(now: number, withBeep: boolean) {
     state.phase = 'done';
     state.isRunning = false;
     state.isPaused = false;
     state.nextStation = 0;
     clearTimer();
     releaseWakeLock();
+    // A done tone that is already scheduled must still play: only drop the list.
+    tones = [];
+    audioAnchor = null;
     completionSummary = summary(now);
-    beepDone();
+    if (withBeep) beepDone();
     emit();
   }
 
@@ -320,6 +430,7 @@ export function createTimerEngine(config: TimerConfig, restore?: EngineSnapshot)
     state.phaseDuration = entry.duration;
     phaseEndsAt = startedAt + entry.duration * 1000;
     remainingMs = entry.duration * 1000;
+    liveBeepsOnly = false;
     state.currentSec = Math.ceil(remainingAt(Date.now()) / 1000);
     updateNext();
     if (withBeep) beepPhaseChange();
@@ -329,7 +440,7 @@ export function createTimerEngine(config: TimerConfig, restore?: EngineSnapshot)
   function advance(now: number, boundary: number, withBeep: boolean): boolean {
     seqIndex++;
     if (seqIndex >= sequence.length) {
-      finish(now);
+      finish(now, withBeep);
       return false;
     }
     enterPhase(boundary, withBeep);
@@ -340,21 +451,35 @@ export function createTimerEngine(config: TimerConfig, restore?: EngineSnapshot)
     if (!state.isRunning || state.isPaused || phaseEndsAt === null) return;
     const now = Date.now();
 
+    // Pre-scheduled tones that drifted (audio clock was suspended) would play
+    // at the wrong moment: drop them and beep live instead.
+    const hadTones = tones.length > 0;
+    const onTime = tonesOnTime(now);
+    if (hadTones && !onTime) {
+      cancelTones();
+      liveBeepsOnly = true;
+    }
+
     // Catch up on every phase that ended while we weren't ticking.
     let caughtUp = 0;
     while (phaseEndsAt !== null && phaseEndsAt <= now) {
       recordCurrent(phaseEndsAt);
       const boundary: number = phaseEndsAt;
-      // Only the phase we land in gets a beep — no burst after backgrounding.
+      // Only the phase we land in gets a beep, so there's no burst after
+      // backgrounding. The first boundary's beep was pre-scheduled if on time.
       const nextEnds = seqIndex + 1 < sequence.length ? boundary + sequence[seqIndex + 1].duration * 1000 : Infinity;
-      if (!advance(now, boundary, nextEnds > now)) return;
+      const alreadyPlayed = onTime && caughtUp === 0;
+      if (!advance(now, boundary, nextEnds > now && !alreadyPlayed)) return;
       caughtUp++;
     }
 
+    if (caughtUp > 0) scheduleTones();
+
     const sec = Math.ceil(remainingAt(now) / 1000);
     if (sec !== state.currentSec || caughtUp > 0) {
-      // Countdown beeps only on a live 1-second step, not after a catch-up.
-      if (caughtUp === 0 && sec <= 3 && sec > 0 && sec === state.currentSec - 1) {
+      // Live countdown beeps only without scheduled tones, and only on a
+      // live 1-second step, not after a catch-up.
+      if (!onTime && tones.length === 0 && caughtUp === 0 && sec <= 3 && sec > 0 && sec === state.currentSec - 1) {
         beepCountdown();
       }
       state.currentSec = sec;
@@ -376,6 +501,7 @@ export function createTimerEngine(config: TimerConfig, restore?: EngineSnapshot)
     state.isPaused = false;
     requestWakeLock();
     enterPhase(now, true);
+    scheduleTones();
     emit();
     startTimer();
   }
@@ -387,6 +513,7 @@ export function createTimerEngine(config: TimerConfig, restore?: EngineSnapshot)
     state.isPaused = true;
     pausedAt = now;
     clearTimer();
+    cancelTones();
     releaseWakeLock();
     emit();
   }
@@ -399,6 +526,7 @@ export function createTimerEngine(config: TimerConfig, restore?: EngineSnapshot)
     phaseEndsAt = now + remainingMs;
     state.isPaused = false;
     requestWakeLock();
+    scheduleTones();
     emit();
     startTimer();
   }
@@ -410,11 +538,13 @@ export function createTimerEngine(config: TimerConfig, restore?: EngineSnapshot)
     const wasPaused = state.isPaused;
     // When paused, the next phase starts frozen at full length.
     state.isPaused = false;
+    cancelTones();
     if (!advance(now, now, true)) return;
     if (wasPaused) {
       remainingMs = state.phaseDuration * 1000;
       state.isPaused = true;
     }
+    scheduleTones();
     emit();
   }
 
@@ -424,6 +554,7 @@ export function createTimerEngine(config: TimerConfig, restore?: EngineSnapshot)
     const elapsedSec = state.phaseDuration - Math.ceil(remainingAt(now) / 1000);
     const wasPaused = state.isPaused;
     state.isPaused = false;
+    cancelTones();
 
     if (elapsedSec > RESTART_THRESHOLD_SEC) {
       // More than a couple of seconds in: restart the current phase.
@@ -442,12 +573,14 @@ export function createTimerEngine(config: TimerConfig, restore?: EngineSnapshot)
       remainingMs = state.phaseDuration * 1000;
       state.isPaused = true;
     }
+    scheduleTones();
     emit();
   }
 
   function stop(): SessionSummary {
     const now = Date.now();
     clearTimer();
+    cancelTones();
     releaseWakeLock();
     if (state.isRunning) recordCurrent(now);
     const result = state.isRunning ? summary(now) : (completionSummary ?? summary(now));
@@ -483,6 +616,7 @@ export function createTimerEngine(config: TimerConfig, restore?: EngineSnapshot)
 
   function dispose() {
     clearTimer();
+    cancelTones();
     tickListeners.length = 0;
     entryListeners.length = 0;
   }
